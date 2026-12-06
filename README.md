@@ -90,6 +90,11 @@ The voice is rebuilt in the target voice, which in our tests also changed how th
 sounds. What always passes through unchanged is *how* you speak: speaking rate, pauses,
 rhythm and word choice. People who know you well may still recognize you from those.
 
+The conversion shares the graphics card with your game. When the game keeps the GPU busy
+(a crowded VR world, for example), the app lowers the conversion quality on its own to stay
+live, and raises it again when there is room. If even the lowest quality can't keep up, the
+microphone goes silent instead of crackling.
+
 Tested on a RTX 4090.
 
 ## Uninstall

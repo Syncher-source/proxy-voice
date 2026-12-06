@@ -47,7 +47,7 @@ ENGINE_CONFIG = dict(
     extra_time_ce=2.5,
     extra_time=0.5,
     extra_time_right=0.02,
-    diffusion_steps=10,
+    diffusion_steps=10,      # quality steps: the maximum; lowered live when the GPU is busy (see STEPS_MIN)
     inference_cfg_rate=0.7,
     max_prompt_length=15.0,  # s of the reference voice used
     sr_type="sr_model",
@@ -55,6 +55,7 @@ ENGINE_CONFIG = dict(
 )
 GATE_DB = -50.0    # mic quieter than this (dBFS) counts as silence...
 GATE_HOLD = 0.3    # ...once it lasts this long (s); the engine adds 0.5 s more before muting
+STEPS_MIN = 4      # fewest quality steps the app drops to when a game keeps the GPU busy
 FADE_MS = 5        # fade around dropouts so they are silent instead of a click
 OUTPUT_LEVEL = 0.7  # -3 dB: the converted voice comes out close to full scale
 
@@ -108,10 +109,45 @@ def make_engine_class():
             self.input_drops = 0
             self._was_playing = False
             self._last_sample = 0.0
+            self.block_times = []  # conversion time per block (s), collected for the log
+            self.steps = ENGINE_CONFIG["diffusion_steps"]
+            self._recent = []      # recent block times (s) for the step control
+            self._warming = False
             super().__init__(args)
 
         def _create_vad(self):
             return LoudnessGate()
+
+        def _process_block(self, indata):
+            self.config.diffusion_steps = self.steps
+            t = time.perf_counter()
+            out = super()._process_block(indata)
+            took = time.perf_counter() - t
+            if not self._warming:
+                self.block_times.append(took)
+                self._adapt_steps(took)
+            return out
+
+        def _adapt_steps(self, took):
+            """Fewer quality steps when blocks get close to their time budget (a game is
+            using the GPU), more again when there is room. Each step costs about the
+            same, plus a fixed part worth ~3 steps, so time ~ c * (steps + 3)."""
+            budget = self.block_frame / self.config.samplerate
+            r = self._recent
+            r.append(took)
+            del r[:-20]
+            hi = ENGINE_CONFIG["diffusion_steps"]
+            new = self.steps
+            if self.steps > STEPS_MIN and (took > 0.95 * budget or (len(r) >= 4 and sorted(r[-4:])[1] > 0.8 * budget)):
+                new = max(STEPS_MIN, self.steps - 2)
+            elif self.steps < hi and len(r) == 20:
+                up = min(hi, self.steps + 2)
+                if sorted(r)[15] * (up + 3) / (self.steps + 3) < 0.75 * budget:
+                    new = up
+            if new != self.steps:
+                log(f"quality steps {self.steps} -> {new} (conversion {took * 1000:.0f} ms of {budget * 1000:.0f} ms)")
+                self.steps = new
+                r.clear()
 
         def _prepare_buffers(self):
             super()._prepare_buffers()
@@ -119,7 +155,9 @@ def make_engine_class():
             # ~0.7 s (GPU warm-up, processing the voice). Done live, it overflows the
             # input queue and the stream loses its safety margin for good. So convert
             # one silent block now, then build fresh buffers.
+            self._warming = True  # the warm-up block is slow by nature: not used for the step control
             self._process_block(np.zeros(self.block_frame, dtype=np.float32))
+            self._warming = False
             super()._prepare_buffers()
             self.vad_model.reset()
             self._fade = np.linspace(0.0, 1.0, max(1, int(self.config.samplerate * FADE_MS / 1000)),
@@ -413,6 +451,15 @@ class App:
             self.stop()
             self.status.set("Stopped: the audio device went away. Press Start proxy to try again.")
             return
+        self._watch_n = getattr(self, "_watch_n", 0) + 1
+        if self._watch_n % 10 == 0:  # every 10 s: how the conversion keeps up
+            e = self.proxy.engine
+            bt, e.block_times = e.block_times, []
+            if bt:
+                ms = sorted(t * 1000 for t in bt)
+                log(f"perf: {len(ms)} blocks, conversion median {ms[len(ms) // 2]:.0f} ms, max {ms[-1]:.0f} ms "
+                    f"(budget {e.block_frame / e.config.samplerate * 1000:.0f} ms) | dropouts {e.dropouts}, "
+                    f"mic blocks skipped {e.input_drops} | quality steps {e.steps}")
         self.root.after(1000, self._watch)
 
     def stop(self):
