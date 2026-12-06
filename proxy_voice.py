@@ -175,6 +175,11 @@ def make_engine_class():
                     self._in_r = (self._in_r + drop) % len(self._in_ring)
                     self._in_avail -= drop
                     self.input_drops += 1
+                    # That audio will never be converted, so the output it would have
+                    # produced must not be owed either. Without this, the debt for the
+                    # late audio can never be paid back and the output stays silent
+                    # for good after one long hiccup.
+                    self._out_debt = max(0, self._out_debt - drop)
             debt_before = self._out_debt
             super()._audio_callback(indata, outdata, frames, times, status)
             underrun = self._out_debt > debt_before
