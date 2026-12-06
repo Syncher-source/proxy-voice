@@ -1,0 +1,17 @@
+# Private Python + AI libraries (~5 GB), installed on first run by engine/setup.ps1
+engine/python/
+engine/.setup/
+
+# AI models, downloaded on first run (~2.5 GB)
+checkpoints/
+
+# Created when the app runs
+proxy_voice.log
+proxy_voice_settings.json
+__pycache__/
+
+# Personal recordings never go in git
+*.m4a
+
+# Private reference voices (not published)
+voices_private/
